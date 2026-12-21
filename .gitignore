@@ -3,6 +3,8 @@ build/
 DerivedData/
 IpaViewerStudio/bin/
 IpaViewerStudio/obj/
+__pycache__/
+*.py[cod]
 *.xcodeproj/xcuserdata/
 *.DS_Store
 scratch/
