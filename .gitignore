@@ -1,0 +1,7 @@
+# Build outputs & temp files
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.DS_Store
+scratch/
+*.log
