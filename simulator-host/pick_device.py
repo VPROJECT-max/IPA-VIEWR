@@ -33,7 +33,7 @@ def main():
         sys.exit("Usage: pick_device.py <sims.json> [preferred_device_name]")
 
     sims_path = sys.argv[1]
-    pref = (sys.argv[2] if len(sys.argv) > 2 else "iPhone 16 Plus").strip().lower()
+    pref = (sys.argv[2] if len(sys.argv) > 2 else "iPhone 17").strip().lower()
 
     with open(sims_path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -53,14 +53,17 @@ def main():
             score = 0
             if low == pref:
                 score = 100
+            elif low in ("iphone 17", "iphone 16", "iphone 17 pro", "iphone 16 pro"):
+                # Best balance: Dynamic Island + ~25% fewer pixels to composite than Pro Max on 3-core CI VMs
+                score = 85
             elif "plus" in low:
-                score = 80
-            elif "pro max" in low:
                 score = 70
-            elif "pro" in low:
+            elif "pro" in low and "max" not in low:
+                score = 65
+            elif "pro max" in low:
                 score = 50
             else:
-                score = 20
+                score = 40
             candidates.append((rt_tuple, score, name, d["udid"], rt))
 
     if not candidates:

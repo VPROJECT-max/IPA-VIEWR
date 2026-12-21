@@ -8,9 +8,9 @@ on:
         required: true
         type: string
       preferred_device:
-        description: "Preferred iPhone model (e.g. iPhone 16 Plus, iPhone 17 Pro)"
+        description: "Preferred iPhone model (e.g. iPhone 17, iPhone 17 Pro)"
         required: false
-        default: "iPhone 16 Plus"
+        default: "iPhone 17"
         type: string
 
 permissions:
@@ -71,8 +71,11 @@ jobs:
             echo "SIM_IOS=$SIM_IOS"
           } >> "$GITHUB_ENV"
 
+          defaults write com.apple.iphonesimulator ShowChrome -bool false || true
+          defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false || true
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+
           xcrun simctl boot "$SIM_UDID" || true
-          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
 
       - name: Build WebDriverAgentRunner (arm64-only, runs once on cache miss)

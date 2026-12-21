@@ -101,9 +101,9 @@ async def ensure_wda_session():
                 "appium:settings[waitForIdleTimeout]": 0,
                 "appium:settings[shouldWaitForQuiescence]": False,
                 "appium:settings[animationCoolOffTimeout]": 0,
-                "appium:settings[mjpegServerFramerate]": 35,
-                "appium:settings[mjpegServerScreenshotQuality]": 68,
-                "appium:settings[mjpegScalingFactor]": 50,
+                "appium:settings[mjpegServerFramerate]": 24,
+                "appium:settings[mjpegServerScreenshotQuality]": 40,
+                "appium:settings[mjpegScalingFactor]": 35,
             }
         }
     }
@@ -121,9 +121,9 @@ async def ensure_wda_session():
             "waitForIdleTimeout": 0,
             "shouldWaitForQuiescence": False,
             "animationCoolOffTimeout": 0,
-            "mjpegServerFramerate": 35,
-            "mjpegServerScreenshotQuality": 68,
-            "mjpegScalingFactor": 50,
+            "mjpegServerFramerate": 24,
+            "mjpegServerScreenshotQuality": 40,
+            "mjpegScalingFactor": 35,
         }
     }
     try:
