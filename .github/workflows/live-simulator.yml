@@ -39,14 +39,12 @@ jobs:
           path: /Users/runner/wda-products
           key: wda-products-arm64-${{ steps.xcode_ver.outputs.key }}-v3
 
-      - name: Install Python aiohttp, XcodeGen & Cloudflared
+      - name: Install Python aiohttp & Cloudflared
         run: |
           pip3 install --quiet --break-system-packages aiohttp || pip3 install --quiet aiohttp
-          for pkg in xcodegen cloudflared; do
-            if ! command -v "$pkg" >/dev/null 2>&1; then
-              brew install "$pkg"
-            fi
-          done
+          if ! command -v cloudflared >/dev/null 2>&1; then
+            brew install cloudflared
+          fi
 
       - name: Select & Boot Apple Silicon iPhone Simulator
         env:
@@ -176,27 +174,15 @@ jobs:
             exit 1
           fi
 
-          # Preinstall IOSCapabilityBench (built natively for iphonesimulator) & NoirVault-unsigned.ipa
+          # Preinstall IOSCapabilityBench-unsigned.ipa & NoirVault-unsigned.ipa in ~2s via vtool
           PRE_JSON="/tmp/preinstalled_apps.json"
           echo "[]" > "$PRE_JSON"
 
-          if [ -f "bench-app/project.yml" ]; then
-            echo "[preload] Building IOSCapabilityBench natively for Apple Silicon Simulator..."
-            (
-              cd bench-app
-              xcodegen generate
-              xcodebuild -project IOSCapabilityBench.xcodeproj \
-                -scheme IOSCapabilityBench \
-                -configuration Release \
-                -sdk iphonesimulator \
-                -derivedDataPath /tmp/bench_sim_build \
-                ARCHS=arm64 \
-                ONLY_ACTIVE_ARCH=YES \
-                CODE_SIGNING_ALLOWED=NO \
-                -quiet build
-              xcrun simctl install "$SIM_UDID" /tmp/bench_sim_build/Build/Products/Release-iphonesimulator/IOSCapabilityBench.app
-            )
-            python3 -c 'import json; p="/tmp/preinstalled_apps.json"; a=json.load(open(p)); a.append({"bundleId":"com.vproject.ioscapabilitybench","appName":"iOS Bench"}); json.dump(a,open(p,"w"))'
+          if [ -f "IOSCapabilityBench-unsigned.ipa" ]; then
+            echo "[preload] Converting & installing IOSCapabilityBench-unsigned.ipa via vtool..."
+            if python3 simulator-host/ipa_to_sim.py "IOSCapabilityBench-unsigned.ipa" "$SIM_UDID"; then
+              python3 -c 'import json; p="/tmp/preinstalled_apps.json"; a=json.load(open(p)); a.append({"bundleId":"com.vproject.ioscapabilitybench","appName":"iOS Bench"}); json.dump(a,open(p,"w"))'
+            fi
           fi
 
           if [ -f "NoirVault-unsigned.ipa" ]; then
