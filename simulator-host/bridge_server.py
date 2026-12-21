@@ -5,10 +5,10 @@
 - Authenticates every HTTP & WebSocket connection via constant-time Bearer token check.
 - Reads live MJPEG frames from WebDriverAgent (127.0.0.1:9100) via raw TCP Content-Length framing
   with zero-queue-bloat latest-frame delivery (automatic fallback to simctl screenshot if WDA reconnects).
+- Launches & activates apps through WebDriverAgent (/wda/apps/launch) so WDA's active XCUIApplication
+  always matches the foreground .ipa without SpringBoard IPC stalls.
 - Serializes W3C touch taps, smooth drags/swipes, scroll wheel, keyboard input, hardware buttons, and rotation
   to WebDriverAgent (127.0.0.1:8100) with waitForIdleTimeout=0 and shouldWaitForQuiescence=false.
-- Accepts .ipa uploads at POST /upload-ipa, converts device arm64 -> IOSSIMULATOR via vtool,
-  installs via simctl, and launches immediately.
 """
 
 import asyncio
@@ -28,7 +28,7 @@ WDA_HTTP = os.environ.get("WDA_URL", "http://127.0.0.1:8100")
 WDA_MJPEG = os.environ.get("WDA_MJPEG_URL", "http://127.0.0.1:9100")
 SIM_UDID = os.environ.get("SIM_UDID", "booted")
 DEVICE_NAME = os.environ.get("SIM_DEVICE_NAME", "iPhone 16 Plus")
-IOS_VERSION = os.environ.get("SIM_IOS_VERSION", "iOS 26.6")
+IOS_VERSION = os.environ.get("SIM_IOS_VERSION", "iOS 26.5")
 LISTEN_HOST = os.environ.get("BRIDGE_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("BRIDGE_PORT", "8765"))
 AUTH_TOKEN = os.environ.get("IPA_VIEWER_TOKEN", "").strip()
@@ -41,6 +41,8 @@ class BridgeState:
     def __init__(self):
         self.http: ClientSession | None = None
         self.wda_session_id: str | None = None
+        self.active_bundle_id: str = ""
+        self.last_input_status: str = "init"
         self.point_width: int = 430
         self.point_height: int = 932
         self.orientation: str = "PORTRAIT"
@@ -95,6 +97,7 @@ async def ensure_wda_session():
     payload = {
         "capabilities": {
             "alwaysMatch": {
+                "appium:settings[defaultActiveApplication]": "auto",
                 "appium:settings[waitForIdleTimeout]": 0,
                 "appium:settings[shouldWaitForQuiescence]": False,
                 "appium:settings[animationCoolOffTimeout]": 0,
@@ -114,6 +117,7 @@ async def ensure_wda_session():
 
     settings_body = {
         "settings": {
+            "defaultActiveApplication": "auto",
             "waitForIdleTimeout": 0,
             "shouldWaitForQuiescence": False,
             "animationCoolOffTimeout": 0,
@@ -132,6 +136,17 @@ async def ensure_wda_session():
     except Exception:
         pass
 
+    if STATE.active_bundle_id:
+        try:
+            async with STATE.http.post(
+                f"{WDA_HTTP}/session/{sid}/wda/apps/activate",
+                json={"bundleId": STATE.active_bundle_id},
+                timeout=ClientTimeout(total=6),
+            ) as _:
+                pass
+        except Exception:
+            pass
+
     try:
         async with STATE.http.get(f"{WDA_HTTP}/session/{sid}/window/size", timeout=ClientTimeout(total=4)) as r:
             if r.status == 200:
@@ -143,6 +158,40 @@ async def ensure_wda_session():
         pass
 
     return sid
+
+
+async def wda_launch_app(bundle_id: str):
+    """Launch (or restart) an installed Simulator app directly through WDA so touch actions target it immediately."""
+    assert STATE.http is not None
+    STATE.active_bundle_id = bundle_id
+    sid = await ensure_wda_session()
+    try:
+        async with STATE.http.post(
+            f"{WDA_HTTP}/session/{sid}/wda/apps/terminate",
+            json={"bundleId": bundle_id},
+            timeout=ClientTimeout(total=4),
+        ) as _:
+            pass
+    except Exception:
+        pass
+
+    async with STATE.http.post(
+        f"{WDA_HTTP}/session/{sid}/wda/apps/launch",
+        json={"bundleId": bundle_id},
+        timeout=ClientTimeout(total=10),
+    ) as r:
+        if r.status >= 400:
+            # Fallback to simctl launch + WDA activate
+            proc = await asyncio.create_subprocess_exec(
+                "xcrun", "simctl", "launch", "--terminate-running-process", SIM_UDID, bundle_id
+            )
+            await proc.communicate()
+            async with STATE.http.post(
+                f"{WDA_HTTP}/session/{sid}/wda/apps/activate",
+                json={"bundleId": bundle_id},
+                timeout=ClientTimeout(total=5),
+            ) as _:
+                pass
 
 
 async def publish_frame(jpeg_bytes: bytes):
@@ -185,7 +234,6 @@ async def mjpeg_ingester():
             writer.write(req.encode("ascii"))
             await writer.drain()
 
-            # Read initial HTTP response headers
             status_hdr = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=8.0)
             if b"200" not in status_hdr.splitlines()[0]:
                 raise RuntimeError(f"MJPEG bad status: {status_hdr[:80]!r}")
@@ -200,8 +248,7 @@ async def mjpeg_ingester():
                     raise RuntimeError(f"Invalid MJPEG Content-Length: {frame_len}")
                 frame = await asyncio.wait_for(reader.readexactly(frame_len), timeout=10.0)
                 await publish_frame(frame)
-        except Exception as exc:
-            # Fallback to direct simctl JPEG capture while WDA MJPEG reconnects
+        except Exception:
             fallback = await capture_simctl_jpeg()
             if fallback:
                 await publish_frame(fallback)
@@ -217,6 +264,7 @@ async def mjpeg_ingester():
 
 async def wda_tap(x: float, y: float):
     sid = await ensure_wda_session()
+    ix, iy = int(round(x)), int(round(y))
     actions = {
         "actions": [
             {
@@ -224,39 +272,44 @@ async def wda_tap(x: float, y: float):
                 "id": "finger1",
                 "parameters": {"pointerType": "touch"},
                 "actions": [
-                    {"type": "pointerMove", "duration": 0, "x": int(round(x)), "y": int(round(y))},
+                    {"type": "pointerMove", "duration": 0, "origin": "viewport", "x": ix, "y": iy},
                     {"type": "pointerDown", "button": 0},
-                    {"type": "pause", "duration": 25},
-                    {"type": "pointerUp", "button": 0},
-                ],
-            }
-        ]
-    }
-    async with STATE.http.post(f"{WDA_HTTP}/session/{sid}/actions", json=actions, timeout=ClientTimeout(total=4)) as r:
-        if r.status >= 400:
-            STATE.wda_session_id = None
-
-
-async def wda_drag(x1: float, y1: float, x2: float, y2: float, duration_ms: int):
-    sid = await ensure_wda_session()
-    dur = max(60, min(2500, int(duration_ms)))
-    actions = {
-        "actions": [
-            {
-                "type": "pointer",
-                "id": "finger1",
-                "parameters": {"pointerType": "touch"},
-                "actions": [
-                    {"type": "pointerMove", "duration": 0, "x": int(round(x1)), "y": int(round(y1))},
-                    {"type": "pointerDown", "button": 0},
-                    {"type": "pause", "duration": 20},
-                    {"type": "pointerMove", "duration": dur, "x": int(round(x2)), "y": int(round(y2))},
+                    {"type": "pause", "duration": 65},
                     {"type": "pointerUp", "button": 0},
                 ],
             }
         ]
     }
     async with STATE.http.post(f"{WDA_HTTP}/session/{sid}/actions", json=actions, timeout=ClientTimeout(total=5)) as r:
+        body = await r.text()
+        STATE.last_input_status = f"tap({ix},{iy})->{r.status}"
+        if r.status >= 400:
+            print(f"[bridge] wda_tap HTTP {r.status}: {body[:200]}", flush=True)
+            STATE.wda_session_id = None
+
+
+async def wda_drag(x1: float, y1: float, x2: float, y2: float, duration_ms: int):
+    sid = await ensure_wda_session()
+    dur = max(80, min(2500, int(duration_ms)))
+    ix1, iy1, ix2, iy2 = int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))
+    actions = {
+        "actions": [
+            {
+                "type": "pointer",
+                "id": "finger1",
+                "parameters": {"pointerType": "touch"},
+                "actions": [
+                    {"type": "pointerMove", "duration": 0, "origin": "viewport", "x": ix1, "y": iy1},
+                    {"type": "pointerDown", "button": 0},
+                    {"type": "pause", "duration": 35},
+                    {"type": "pointerMove", "duration": dur, "origin": "viewport", "x": ix2, "y": iy2},
+                    {"type": "pointerUp", "button": 0},
+                ],
+            }
+        ]
+    }
+    async with STATE.http.post(f"{WDA_HTTP}/session/{sid}/actions", json=actions, timeout=ClientTimeout(total=6)) as r:
+        STATE.last_input_status = f"drag({ix1},{iy1}->{ix2},{iy2})->{r.status}"
         if r.status >= 400:
             STATE.wda_session_id = None
 
@@ -270,12 +323,13 @@ async def wda_keys(text: str):
         f"{WDA_HTTP}/session/{sid}/wda/keys",
         json={"value": chars},
         timeout=ClientTimeout(total=4),
-    ) as _:
-        pass
+    ) as r:
+        STATE.last_input_status = f"keys({len(chars)})->{r.status}"
 
 
 async def wda_button(name: str):
     if name == "home":
+        STATE.active_bundle_id = ""
         async with STATE.http.post(f"{WDA_HTTP}/wda/homescreen", json={}, timeout=ClientTimeout(total=4)) as _:
             pass
     else:
@@ -353,10 +407,7 @@ async def handle_control_message(ws: web.WebSocketResponse, msg_obj: dict):
         elif kind == "launch":
             bid = str(msg_obj.get("bundleId", "")).strip()
             if bid:
-                proc = await asyncio.create_subprocess_exec(
-                    "xcrun", "simctl", "launch", "--terminate-running-process", SIM_UDID, bid
-                )
-                await proc.communicate()
+                await wda_launch_app(bid)
 
 
 async def frame_sender_loop(ws: web.WebSocketResponse):
@@ -426,6 +477,8 @@ async def handle_health(request: web.Request) -> web.Response:
         "pointWidth": STATE.point_width,
         "pointHeight": STATE.point_height,
         "frameSeq": STATE.frame_seq,
+        "activeBundleId": STATE.active_bundle_id,
+        "lastInputStatus": STATE.last_input_status,
         "installedApps": STATE.installed_apps,
         "uptimeSec": round(time.monotonic() - STATE.started_at, 1),
     })
@@ -451,12 +504,16 @@ async def handle_upload_ipa(request: web.Request) -> web.Response:
     fd, tmp_ipa = tempfile.mkstemp(suffix=".ipa", prefix="upload_")
     os.close(fd)
     try:
+        t0 = time.monotonic()
         with open(tmp_ipa, "wb") as out:
             async for chunk in request.content.iter_chunked(262144):
                 out.write(chunk)
 
         loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, install_ipa_on_simulator, tmp_ipa, SIM_UDID, True)
+        # Install via simctl without blocking on simctl launch; launch via WDA immediately after!
+        result = await loop.run_in_executor(None, install_ipa_on_simulator, tmp_ipa, SIM_UDID, False)
+        await wda_launch_app(result["bundleId"])
+        result["elapsedMs"] = round((time.monotonic() - t0) * 1000.0, 1)
 
         entry = {"bundleId": result["bundleId"], "appName": result["appName"]}
         STATE.installed_apps = [a for a in STATE.installed_apps if a["bundleId"] != entry["bundleId"]] + [entry]
@@ -498,6 +555,8 @@ def load_preinstalled_apps():
         try:
             with open(pre_file, "r", encoding="utf-8") as f:
                 STATE.installed_apps = json.load(f)
+            if STATE.installed_apps:
+                STATE.active_bundle_id = STATE.installed_apps[0].get("bundleId", "")
         except Exception:
             pass
 
@@ -512,11 +571,18 @@ async def main_async():
     app.router.add_post("/upload-ipa", handle_upload_ipa)
     app.router.add_post("/shutdown", handle_shutdown)
 
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(app, shutdown_timeout=2.0)
     await runner.setup()
     site = web.TCPSite(runner, LISTEN_HOST, LISTEN_PORT)
     await site.start()
     print(f"[bridge] Listening on http://{LISTEN_HOST}:{LISTEN_PORT}", flush=True)
+
+    # Ensure initial foreground app is activated via WDA
+    if STATE.active_bundle_id:
+        try:
+            await wda_launch_app(STATE.active_bundle_id)
+        except Exception:
+            pass
 
     ingest_task = asyncio.create_task(mjpeg_ingester())
     watch_task = asyncio.create_task(watchdog_loop())

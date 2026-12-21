@@ -37,10 +37,17 @@ def run_cmd(cmd, check=True):
     return res
 
 
+_CACHED_SIM_SDK = None
+
+
 def get_sim_sdk_version():
+    global _CACHED_SIM_SDK
+    if _CACHED_SIM_SDK:
+        return _CACHED_SIM_SDK
     res = run_cmd(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], check=False)
     ver = res.stdout.strip()
-    return ver if ver else "18.0"
+    _CACHED_SIM_SDK = ver if ver else "18.0"
+    return _CACHED_SIM_SDK
 
 
 def is_macho_file(path):
@@ -256,9 +263,11 @@ def install_ipa_on_simulator(ipa_path, udid="booted", launch=True):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: ipa_to_sim.py <path-to.ipa> [sim_udid]", file=sys.stderr)
+    args = [a for a in sys.argv[1:] if a != "--no-launch"]
+    do_launch = "--no-launch" not in sys.argv[1:]
+    if len(args) < 1:
+        print("Usage: ipa_to_sim.py [--no-launch] <path-to.ipa> [sim_udid]", file=sys.stderr)
         sys.exit(2)
-    target_udid = sys.argv[2] if len(sys.argv) > 2 else "booted"
-    result = install_ipa_on_simulator(sys.argv[1], udid=target_udid, launch=True)
+    target_udid = args[1] if len(args) > 1 else "booted"
+    result = install_ipa_on_simulator(args[0], udid=target_udid, launch=do_launch)
     print(json.dumps(result, indent=2))

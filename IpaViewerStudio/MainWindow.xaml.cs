@@ -472,7 +472,6 @@ namespace IpaViewerStudio
             _wsCts = new CancellationTokenSource();
             _ws = new ClientWebSocket();
             _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
-            _ws.Options.SetRequestHeader("User-Agent", "IpaViewerStudio/1.0");
             if (!string.IsNullOrEmpty(_authToken))
             {
                 _ws.Options.SetRequestHeader("Authorization", "Bearer " + _authToken);

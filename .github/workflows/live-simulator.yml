@@ -180,21 +180,19 @@ jobs:
 
           if [ -f "IOSCapabilityBench-unsigned.ipa" ]; then
             echo "[preload] Converting & installing IOSCapabilityBench-unsigned.ipa via vtool..."
-            if python3 simulator-host/ipa_to_sim.py "IOSCapabilityBench-unsigned.ipa" "$SIM_UDID"; then
+            if python3 simulator-host/ipa_to_sim.py --no-launch "IOSCapabilityBench-unsigned.ipa" "$SIM_UDID"; then
               python3 -c 'import json; p="/tmp/preinstalled_apps.json"; a=json.load(open(p)); a.append({"bundleId":"com.vproject.ioscapabilitybench","appName":"iOS Bench"}); json.dump(a,open(p,"w"))'
             fi
           fi
 
           if [ -f "NoirVault-unsigned.ipa" ]; then
             echo "[preload] Converting & installing NoirVault-unsigned.ipa via vtool..."
-            if python3 simulator-host/ipa_to_sim.py "NoirVault-unsigned.ipa" "$SIM_UDID"; then
+            if python3 simulator-host/ipa_to_sim.py --no-launch "NoirVault-unsigned.ipa" "$SIM_UDID"; then
               python3 -c 'import json; p="/tmp/preinstalled_apps.json"; a=json.load(open(p)); a.append({"bundleId":"com.Tokyo.noirvault","appName":"NoirVault"}); json.dump(a,open(p,"w"))'
             else
               echo "[warn] NoirVault preload returned non-zero; continuing session."
             fi
           fi
-
-          xcrun simctl launch "$SIM_UDID" com.vproject.ioscapabilitybench || true
 
           # Start authenticated Bridge Server + Cloudflare Quick Tunnel
           export SIM_UDID="$SIM_UDID"
@@ -238,3 +236,5 @@ jobs:
           wait "$BRIDGE_PID" || true
           kill "$CF_PID" 2>/dev/null || true
           kill "$WDA_PID" 2>/dev/null || true
+          xcrun simctl shutdown all 2>/dev/null || true
+          killall Simulator 2>/dev/null || true
