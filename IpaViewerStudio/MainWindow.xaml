@@ -1,0 +1,140 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid.ColumnDefinitions>
+        <ColumnDefinition x:Name="SidebarColumn" Width="285"/>
+        <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+
+    <!-- Left Studio Control Panel -->
+    <Border x:Name="SidebarPanel" Grid.Column="0" Background="#11131C" BorderBrush="#232638" BorderThickness="0,0,1,0" Padding="14">
+        <DockPanel LastChildFill="True">
+            <!-- Header -->
+            <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                <TextBlock Text="IPA VIEWER STUDIO" FontSize="15" FontWeight="Bold" Foreground="#F3F4F8"/>
+                <TextBlock x:Name="DeviceSubtitle" Text="Apple Silicon Simulator Bridge" FontSize="11" Foreground="#9499B3" Margin="0,2,0,0"/>
+            </StackPanel>
+
+            <!-- Log Drawer at Bottom -->
+            <Border DockPanel.Dock="Bottom" Background="#0B0C10" BorderBrush="#232638" BorderThickness="1" CornerRadius="8" Padding="8" Height="155" Margin="0,10,0,0">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="SESSION LOG" FontSize="10" FontWeight="Bold" Foreground="#7C5CFF" Margin="0,0,0,4"/>
+                    <TextBox x:Name="LogBox" Background="Transparent" Foreground="#B5BAD0" BorderThickness="0"
+                             FontFamily="Consolas" FontSize="10.5" IsReadOnly="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto"/>
+                </DockPanel>
+            </Border>
+
+            <!-- Scrollable Controls -->
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <!-- 1. Session Card -->
+                    <Border Background="#171A26" BorderBrush="#272B3F" BorderThickness="1" CornerRadius="10" Padding="11" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="1. LIVE RUNTIME SESSION" FontSize="10.5" FontWeight="Bold" Foreground="#9499B3" Margin="0,0,0,8"/>
+                            <Button x:Name="BtnStartSession" Content="Start Live iPhone (GitHub Mac)" Height="34"
+                                    Background="#7C5CFF" Foreground="White" FontWeight="SemiBold" BorderThickness="0"
+                                    Cursor="Hand"/>
+                            <Button x:Name="BtnStopSession" Content="Stop Session" Height="28" Margin="0,6,0,0"
+                                    Background="#2A1D28" Foreground="#FF7A90" BorderBrush="#522738" BorderThickness="1"
+                                    Cursor="Hand" IsEnabled="False"/>
+
+                            <Expander Header="Manual Tunnel Connect" Foreground="#9499B3" FontSize="11" Margin="0,8,0,0">
+                                <StackPanel Margin="0,6,0,0">
+                                    <TextBlock Text="Tunnel URL (https://*.trycloudflare.com)" FontSize="10" Foreground="#9499B3"/>
+                                    <TextBox x:Name="TxtTunnelUrl" Height="24" Background="#0E1017" Foreground="White" BorderBrush="#2C3047" Margin="0,2,0,6" Padding="4,2"/>
+                                    <TextBlock Text="Session Token" FontSize="10" Foreground="#9499B3"/>
+                                    <PasswordBox x:Name="TxtToken" Height="24" Background="#0E1017" Foreground="White" BorderBrush="#2C3047" Margin="0,2,0,6" Padding="4,2"/>
+                                    <Button x:Name="BtnManualConnect" Content="Connect Manually" Height="26" Background="#25293C" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 2. IPA Install & Hot-Watch Card -->
+                    <Border Background="#171A26" BorderBrush="#272B3F" BorderThickness="1" CornerRadius="10" Padding="11" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="2. IPA LOADER (DRAG &amp; DROP)" FontSize="10.5" FontWeight="Bold" Foreground="#9499B3" Margin="0,0,0,8"/>
+                            <Button x:Name="BtnPickIpa" Content="Install &amp; Launch .IPA..." Height="32"
+                                    Background="#25293C" Foreground="White" FontWeight="SemiBold" BorderThickness="0"
+                                    Cursor="Hand"/>
+                            <Button x:Name="BtnPullGhIpa" Content="Pull Latest GitHub Build .IPA" Height="28" Margin="0,6,0,0"
+                                    Background="#1E2233" Foreground="#C8CCF0" BorderBrush="#2F3550" BorderThickness="1"
+                                    Cursor="Hand"/>
+                            <CheckBox x:Name="ChkHotWatch" Content="Auto-reinstall when .ipa changes"
+                                      Foreground="#C8CCF0" FontSize="11" Margin="0,8,0,0" IsChecked="True"/>
+                            <TextBlock x:Name="TxtWatchedFile" Text="Drop any .ipa onto the iPhone screen"
+                                       FontSize="10" Foreground="#777C99" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 3. Installed Apps Quick Switcher -->
+                    <Border Background="#171A26" BorderBrush="#272B3F" BorderThickness="1" CornerRadius="10" Padding="11" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="3. INSTALLED APPS" FontSize="10.5" FontWeight="Bold" Foreground="#9499B3" Margin="0,0,0,6"/>
+                            <WrapPanel x:Name="AppsPanel" Orientation="Horizontal"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 4. Device Controls -->
+                    <Border Background="#171A26" BorderBrush="#272B3F" BorderThickness="1" CornerRadius="10" Padding="11">
+                        <StackPanel>
+                            <TextBlock Text="4. DEVICE CONTROLS" FontSize="10.5" FontWeight="Bold" Foreground="#9499B3" Margin="0,0,0,8"/>
+                            <UniformGrid Rows="1" Columns="3">
+                                <Button x:Name="BtnHome" Content="Home" Height="28" Margin="0,0,4,0" Background="#25293C" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                                <Button x:Name="BtnRotate" Content="Rotate" Height="28" Margin="2,0,2,0" Background="#25293C" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                                <Button x:Name="BtnScreenshot" Content="Shot" Height="28" Margin="4,0,0,0" Background="#25293C" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                            </UniformGrid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+
+    <!-- Right iPhone Live Viewport -->
+    <Grid Grid.Column="1" Background="#0B0C10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Top Status Pill Bar -->
+        <Border Grid.Row="0" Background="#10121A" BorderBrush="#1F2233" BorderThickness="0,0,0,1" Padding="10,0">
+            <DockPanel VerticalAlignment="Center">
+                <Button x:Name="BtnToggleSidebar" DockPanel.Dock="Left" Content="Phone Only" Height="24" Padding="10,0"
+                        Background="#1E2233" Foreground="#C8CCF0" BorderThickness="0" Cursor="Hand"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#666A80" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="TxtMetrics" Text="Offline" FontFamily="Consolas" FontSize="11.5" Foreground="#C8CCF0"/>
+                </StackPanel>
+                <TextBlock x:Name="TxtBanner" Text="Click 'Start Live iPhone' or drop an .ipa"
+                           FontSize="11.5" Foreground="#9499B3" Margin="12,0" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Scaled iPhone Bezel & Touch Surface -->
+        <Viewbox Grid.Row="1" Stretch="Uniform" Margin="16">
+            <Border x:Name="PhoneBezel" Width="454" Height="956" CornerRadius="50"
+                    Background="#050507" BorderBrush="#2F3347" BorderThickness="4" Padding="8">
+                <Border CornerRadius="40" Background="#000000" ClipToBounds="True">
+                    <Grid x:Name="PhoneScreenContainer" Width="430" Height="932" Background="#06070B"
+                          Focusable="True">
+
+                        <Image x:Name="ScreenImage" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+
+                        <!-- Dynamic Island Subtle Overlay Guide when idle -->
+                        <Border x:Name="IdleOverlay" Background="#CC08090E">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="310">
+                                <TextBlock Text="Live iPhone Viewport" FontSize="22" FontWeight="Bold" Foreground="White" TextAlignment="Center"/>
+                                <TextBlock x:Name="TxtIdleHint"
+                                           Text="Click 'Start Live iPhone' to boot a real 60 FPS Apple Silicon iOS Simulator on GitHub Actions, then drag any .ipa here."
+                                           FontSize="13" Foreground="#9499B3" TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Border>
+        </Viewbox>
+    </Grid>
+</Grid>

@@ -1,6 +1,8 @@
 # Build outputs & temp files
 build/
 DerivedData/
+IpaViewerStudio/bin/
+IpaViewerStudio/obj/
 *.xcodeproj/xcuserdata/
 *.DS_Store
 scratch/

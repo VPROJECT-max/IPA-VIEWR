@@ -1,0 +1,213 @@
+name: Live Apple Silicon iOS Simulator Stream
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        description: "Ephemeral session identifier from IPA Viewer Windows Studio"
+        required: true
+        type: string
+      preferred_device:
+        description: "Preferred iPhone model (e.g. iPhone 16 Plus, iPhone 16 Pro)"
+        required: false
+        default: "iPhone 16 Plus"
+        type: string
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  live-ios-simulator:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine Xcode version for WDA cache
+        id: xcode_ver
+        run: |
+          XVER=$(xcodebuild -version | tr '\n' '_' | tr ' ' '_')
+          echo "key=$XVER" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+
+      - name: Cache Prebuilt WebDriverAgentRunner (arm64 Simulator)
+        id: wda_cache
+        uses: actions/cache@v4
+        with:
+          path: /Users/runner/wda-prebuilt
+          key: wda-sim-arm64-${{ steps.xcode_ver.outputs.key }}-v2
+
+      - name: Install Python aiohttp, XcodeGen & Cloudflared
+        run: |
+          pip3 install --quiet --break-system-packages aiohttp || pip3 install --quiet aiohttp
+          for pkg in xcodegen cloudflared; do
+            if ! command -v "$pkg" >/dev/null 2>&1; then
+              brew install "$pkg"
+            fi
+          done
+
+      - name: Boot Apple Silicon iPhone Simulator, Preload Apps & Stream via Authenticated Tunnel
+        env:
+          IPA_VIEWER_TOKEN: ${{ secrets.IPA_VIEWER_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SESSION_ID: ${{ inputs.session_id }}
+          PREFERRED_DEVICE: ${{ inputs.preferred_device }}
+        run: |
+          set -euo pipefail
+
+          post_status() {
+            local state="$1"
+            local url="$2"
+            local desc="$3"
+            curl -sS -X POST \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+              -d "{\"state\":\"$state\",\"context\":\"ipa-viewer/live-tunnel\",\"target_url\":\"$url\",\"description\":\"$desc\"}" >/dev/null || true
+          }
+
+          cleanup() {
+            post_status "success" "https://github.com/$GITHUB_REPOSITORY/actions" "CLOSED:$SESSION_ID"
+          }
+          trap cleanup EXIT
+
+          post_status "pending" "https://github.com/$GITHUB_REPOSITORY/actions" "BOOTING:$SESSION_ID"
+
+          # 1. Pick newest available iOS Simulator runtime & matching iPhone device
+          xcrun simctl list devices available -j > /tmp/sims.json
+          PICKED=$(python3 simulator-host/pick_device.py /tmp/sims.json "$PREFERRED_DEVICE")
+          IFS='|' read -r SIM_UDID SIM_NAME SIM_IOS <<< "$PICKED"
+          echo "[sim] Selected: $SIM_NAME ($SIM_IOS) UDID=$SIM_UDID"
+
+          xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+          # 2. Build (once, then cached!) WebDriverAgentRunner for arm64 Simulator
+          WDA_DIR="/Users/runner/wda-prebuilt"
+          if [ ! -d "$WDA_DIR/DerivedData/Build/Products" ]; then
+            echo "[wda] Building WebDriverAgentRunner for arm64 Simulator (cached for future runs)..."
+            rm -rf "$WDA_DIR"
+            mkdir -p "$WDA_DIR"
+            git clone --depth 1 https://github.com/appium/WebDriverAgent.git "$WDA_DIR/src"
+            xcodebuild build-for-testing \
+              -project "$WDA_DIR/src/WebDriverAgent.xcodeproj" \
+              -derivedDataPath "$WDA_DIR/DerivedData" \
+              -scheme WebDriverAgentRunner \
+              -sdk iphonesimulator \
+              -destination "id=$SIM_UDID" \
+              CODE_SIGNING_ALLOWED=NO \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+              SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
+              -quiet
+          else
+            echo "[wda] Reusing cached WebDriverAgentRunner build!"
+          fi
+
+          # 3. Launch WebDriverAgentRunner (port 8100 REST + port 9100 high-FPS MJPEG)
+          xcodebuild test-without-building \
+            -project "$WDA_DIR/src/WebDriverAgent.xcodeproj" \
+            -derivedDataPath "$WDA_DIR/DerivedData" \
+            -scheme WebDriverAgentRunner \
+            -destination "id=$SIM_UDID" \
+            USE_PORT=8100 \
+            MJPEG_SERVER_PORT=9100 \
+            >/tmp/wda.log 2>&1 &
+          WDA_PID=$!
+
+          echo "[wda] Waiting for WebDriverAgent on 127.0.0.1:8100..."
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:8100/status >/dev/null 2>&1; then
+              echo "[wda] WebDriverAgent ONLINE (${i}s)!"
+              break
+            fi
+            if ! kill -0 "$WDA_PID" 2>/dev/null; then
+              echo "[error] WebDriverAgentRunner exited prematurely:"
+              tail -n 120 /tmp/wda.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          if ! curl -sf http://127.0.0.1:8100/status >/dev/null 2>&1; then
+            echo "[error] WebDriverAgent timed out starting:"
+            tail -n 120 /tmp/wda.log || true
+            exit 1
+          fi
+
+          # 4. Preinstall IOSCapabilityBench (built natively for iphonesimulator) & NoirVault-unsigned.ipa
+          PRE_JSON="/tmp/preinstalled_apps.json"
+          echo "[]" > "$PRE_JSON"
+
+          if [ -f "bench-app/project.yml" ]; then
+            echo "[preload] Building IOSCapabilityBench natively for Apple Silicon Simulator..."
+            (
+              cd bench-app
+              xcodegen generate
+              xcodebuild -project IOSCapabilityBench.xcodeproj \
+                -scheme IOSCapabilityBench \
+                -configuration Release \
+                -sdk iphonesimulator \
+                -derivedDataPath /tmp/bench_sim_build \
+                CODE_SIGNING_ALLOWED=NO \
+                -quiet build
+              xcrun simctl install "$SIM_UDID" /tmp/bench_sim_build/Build/Products/Release-iphonesimulator/IOSCapabilityBench.app
+            )
+            python3 -c 'import json; p="/tmp/preinstalled_apps.json"; a=json.load(open(p)); a.append({"bundleId":"com.vproject.ioscapabilitybench","appName":"iOS Bench"}); json.dump(a,open(p,"w"))'
+          fi
+
+          if [ -f "NoirVault-unsigned.ipa" ]; then
+            echo "[preload] Converting & installing NoirVault-unsigned.ipa via vtool..."
+            if python3 simulator-host/ipa_to_sim.py "NoirVault-unsigned.ipa" "$SIM_UDID"; then
+              python3 -c 'import json; p="/tmp/preinstalled_apps.json"; a=json.load(open(p)); a.append({"bundleId":"com.Tokyo.noirvault","appName":"NoirVault"}); json.dump(a,open(p,"w"))'
+            else
+              echo "[warn] NoirVault preload returned non-zero; continuing session."
+            fi
+          fi
+
+          xcrun simctl launch "$SIM_UDID" com.vproject.ioscapabilitybench || true
+
+          # 5. Start authenticated Bridge Server + Cloudflare Quick Tunnel
+          export SIM_UDID="$SIM_UDID"
+          export SIM_DEVICE_NAME="$SIM_NAME"
+          export SIM_IOS_VERSION="$SIM_IOS"
+          export PREINSTALLED_APPS_JSON="$PRE_JSON"
+          export BRIDGE_PORT=8765
+
+          python3 -u simulator-host/bridge_server.py >/tmp/bridge.log 2>&1 &
+          BRIDGE_PID=$!
+          sleep 2
+          if ! kill -0 "$BRIDGE_PID" 2>/dev/null; then
+            echo "[error] bridge_server.py failed to start:"
+            cat /tmp/bridge.log || true
+            exit 1
+          fi
+
+          cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8765 >/tmp/cloudflared.log 2>&1 &
+          CF_PID=$!
+
+          TUNNEL_URL=""
+          for i in $(seq 1 30); do
+            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | head -n 1 || true)
+            if [ -n "$TUNNEL_URL" ]; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "[error] cloudflared did not yield a tunnel URL:"
+            cat /tmp/cloudflared.log || true
+            kill "$BRIDGE_PID" 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "[tunnel] Live authenticated Simulator endpoint ready: $TUNNEL_URL"
+          post_status "pending" "$TUNNEL_URL" "READY:$SESSION_ID"
+
+          # Hold session open until bridge_server exits (via Windows Stop button or idle/max timeout)
+          wait "$BRIDGE_PID" || true
+          kill "$CF_PID" 2>/dev/null || true
+          kill "$WDA_PID" 2>/dev/null || true
