@@ -354,7 +354,7 @@ namespace IpaViewerStudio
                 // Poll commit status 'ipa-viewer/live-tunnel' for READY:<sessionId>
                 string tunnelUrl = "";
                 var sw = Stopwatch.StartNew();
-                while (!ct.IsCancellationRequested && sw.Elapsed < TimeSpan.FromMinutes(8))
+                while (!ct.IsCancellationRequested && sw.Elapsed < TimeSpan.FromMinutes(12))
                 {
                     await Task.Delay(3000, ct);
                     int sec = (int)sw.Elapsed.TotalSeconds;

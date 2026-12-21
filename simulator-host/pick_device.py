@@ -8,7 +8,7 @@ import sys
 
 
 def parse_ios_tuple(runtime_id: str):
-    # e.g. com.apple.CoreSimulator.SimRuntime.iOS-26-5 -> (26, 5)
+    # e.g. com.apple.CoreSimulator.SimRuntime.iOS-26-5 -> (26, 5, 0)
     m = re.search(r"iOS[-.](\d+)(?:[-.](\d+))?(?:[-.](\d+))?", runtime_id)
     if not m:
         return (0, 0, 0)
@@ -53,7 +53,9 @@ def main():
             score = 0
             if low == pref:
                 score = 100
-            elif "plus" in low or "pro max" in low:
+            elif "plus" in low:
+                score = 80
+            elif "pro max" in low:
                 score = 70
             elif "pro" in low:
                 score = 50

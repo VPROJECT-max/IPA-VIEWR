@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       preferred_device:
-        description: "Preferred iPhone model (e.g. iPhone 16 Plus, iPhone 16 Pro)"
+        description: "Preferred iPhone model (e.g. iPhone 16 Plus, iPhone 17 Pro)"
         required: false
         default: "iPhone 16 Plus"
         type: string
@@ -32,12 +32,12 @@ jobs:
           echo "key=$XVER" >> "$GITHUB_OUTPUT"
           xcodebuild -version
 
-      - name: Cache Prebuilt WebDriverAgentRunner (arm64 Simulator)
-        id: wda_cache
-        uses: actions/cache@v4
+      - name: Restore Cached WebDriverAgentRunner Products
+        id: wda_restore
+        uses: actions/cache/restore@v4
         with:
-          path: /Users/runner/wda-prebuilt
-          key: wda-sim-arm64-${{ steps.xcode_ver.outputs.key }}-v2
+          path: /Users/runner/wda-products
+          key: wda-products-arm64-${{ steps.xcode_ver.outputs.key }}-v3
 
       - name: Install Python aiohttp, XcodeGen & Cloudflared
         run: |
@@ -48,12 +48,72 @@ jobs:
             fi
           done
 
-      - name: Boot Apple Silicon iPhone Simulator, Preload Apps & Stream via Authenticated Tunnel
+      - name: Select & Boot Apple Silicon iPhone Simulator
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SESSION_ID: ${{ inputs.session_id }}
+          PREFERRED_DEVICE: ${{ inputs.preferred_device }}
+        run: |
+          set -euo pipefail
+
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -d "{\"state\":\"pending\",\"context\":\"ipa-viewer/live-tunnel\",\"target_url\":\"https://github.com/$GITHUB_REPOSITORY/actions\",\"description\":\"BOOTING:$SESSION_ID\"}" >/dev/null || true
+
+          xcrun simctl list devices available -j > /tmp/sims.json
+          PICKED=$(python3 simulator-host/pick_device.py /tmp/sims.json "$PREFERRED_DEVICE")
+          IFS='|' read -r SIM_UDID SIM_NAME SIM_IOS <<< "$PICKED"
+          echo "[sim] Selected: $SIM_NAME ($SIM_IOS) UDID=$SIM_UDID"
+
+          {
+            echo "SIM_UDID=$SIM_UDID"
+            echo "SIM_NAME=$SIM_NAME"
+            echo "SIM_IOS=$SIM_IOS"
+          } >> "$GITHUB_ENV"
+
+          xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Build WebDriverAgentRunner (arm64-only, runs once on cache miss)
+        if: steps.wda_restore.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          echo "[wda] Cache miss — building arm64-only WebDriverAgentRunner..."
+          rm -rf /tmp/wda-src /tmp/wda-dd /Users/runner/wda-products
+          git clone --depth 1 https://github.com/appium/WebDriverAgent.git /tmp/wda-src
+          xcodebuild build-for-testing \
+            -project /tmp/wda-src/WebDriverAgent.xcodeproj \
+            -derivedDataPath /tmp/wda-dd \
+            -scheme WebDriverAgentRunner \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,arch=arm64,id=$SIM_UDID" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
+            -quiet
+          mkdir -p /Users/runner/wda-products
+          cp -R /tmp/wda-dd/Build/Products/* /Users/runner/wda-products/
+          rm -rf /tmp/wda-src /tmp/wda-dd
+          ls -la /Users/runner/wda-products
+
+      - name: Save WebDriverAgentRunner Products Cache Immediately
+        if: steps.wda_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /Users/runner/wda-products
+          key: wda-products-arm64-${{ steps.xcode_ver.outputs.key }}-v3
+
+      - name: Launch WebDriverAgent, Preload Apps & Stream via Authenticated Tunnel
         env:
           IPA_VIEWER_TOKEN: ${{ secrets.IPA_VIEWER_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SESSION_ID: ${{ inputs.session_id }}
-          PREFERRED_DEVICE: ${{ inputs.preferred_device }}
         run: |
           set -euo pipefail
 
@@ -73,71 +133,50 @@ jobs:
           }
           trap cleanup EXIT
 
-          post_status "pending" "https://github.com/$GITHUB_REPOSITORY/actions" "BOOTING:$SESSION_ID"
-
-          # 1. Pick newest available iOS Simulator runtime & matching iPhone device
-          xcrun simctl list devices available -j > /tmp/sims.json
-          PICKED=$(python3 simulator-host/pick_device.py /tmp/sims.json "$PREFERRED_DEVICE")
-          IFS='|' read -r SIM_UDID SIM_NAME SIM_IOS <<< "$PICKED"
-          echo "[sim] Selected: $SIM_NAME ($SIM_IOS) UDID=$SIM_UDID"
-
-          xcrun simctl boot "$SIM_UDID" || true
-          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
-
-          # 2. Build (once, then cached!) WebDriverAgentRunner for arm64 Simulator
-          WDA_DIR="/Users/runner/wda-prebuilt"
-          if [ ! -d "$WDA_DIR/DerivedData/Build/Products" ]; then
-            echo "[wda] Building WebDriverAgentRunner for arm64 Simulator (cached for future runs)..."
-            rm -rf "$WDA_DIR"
-            mkdir -p "$WDA_DIR"
-            git clone --depth 1 https://github.com/appium/WebDriverAgent.git "$WDA_DIR/src"
-            xcodebuild build-for-testing \
-              -project "$WDA_DIR/src/WebDriverAgent.xcodeproj" \
-              -derivedDataPath "$WDA_DIR/DerivedData" \
-              -scheme WebDriverAgentRunner \
-              -sdk iphonesimulator \
-              -destination "id=$SIM_UDID" \
-              CODE_SIGNING_ALLOWED=NO \
-              COMPILER_INDEX_STORE_ENABLE=NO \
-              GCC_TREAT_WARNINGS_AS_ERRORS=NO \
-              SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
-              -quiet
-          else
-            echo "[wda] Reusing cached WebDriverAgentRunner build!"
+          XCTESTRUN=$(find /Users/runner/wda-products -maxdepth 2 -name "*.xctestrun" | head -n 1 || true)
+          if [ -z "$XCTESTRUN" ]; then
+            echo "[error] No .xctestrun file found in /Users/runner/wda-products"
+            ls -la /Users/runner/wda-products || true
+            exit 1
           fi
+          echo "[wda] Launching WebDriverAgentRunner via $XCTESTRUN..."
 
-          # 3. Launch WebDriverAgentRunner (port 8100 REST + port 9100 high-FPS MJPEG)
+          export TEST_RUNNER_USE_PORT=8100
+          export TEST_RUNNER_MJPEG_SERVER_PORT=9100
+          export USE_PORT=8100
+          export MJPEG_SERVER_PORT=9100
+
           xcodebuild test-without-building \
-            -project "$WDA_DIR/src/WebDriverAgent.xcodeproj" \
-            -derivedDataPath "$WDA_DIR/DerivedData" \
-            -scheme WebDriverAgentRunner \
-            -destination "id=$SIM_UDID" \
-            USE_PORT=8100 \
-            MJPEG_SERVER_PORT=9100 \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,arch=arm64,id=$SIM_UDID" \
             >/tmp/wda.log 2>&1 &
           WDA_PID=$!
 
           echo "[wda] Waiting for WebDriverAgent on 127.0.0.1:8100..."
-          for i in $(seq 1 90); do
+          for i in $(seq 1 120); do
             if curl -sf http://127.0.0.1:8100/status >/dev/null 2>&1; then
               echo "[wda] WebDriverAgent ONLINE (${i}s)!"
               break
             fi
             if ! kill -0 "$WDA_PID" 2>/dev/null; then
               echo "[error] WebDriverAgentRunner exited prematurely:"
-              tail -n 120 /tmp/wda.log || true
+              tail -n 140 /tmp/wda.log || true
               exit 1
+            fi
+            if [ $((i % 15)) -eq 0 ]; then
+              echo "[wda] Still starting (${i}s)... recent log:"
+              tail -n 8 /tmp/wda.log || true
             fi
             sleep 1
           done
+
           if ! curl -sf http://127.0.0.1:8100/status >/dev/null 2>&1; then
             echo "[error] WebDriverAgent timed out starting:"
-            tail -n 120 /tmp/wda.log || true
+            tail -n 140 /tmp/wda.log || true
             exit 1
           fi
 
-          # 4. Preinstall IOSCapabilityBench (built natively for iphonesimulator) & NoirVault-unsigned.ipa
+          # Preinstall IOSCapabilityBench (built natively for iphonesimulator) & NoirVault-unsigned.ipa
           PRE_JSON="/tmp/preinstalled_apps.json"
           echo "[]" > "$PRE_JSON"
 
@@ -151,6 +190,8 @@ jobs:
                 -configuration Release \
                 -sdk iphonesimulator \
                 -derivedDataPath /tmp/bench_sim_build \
+                ARCHS=arm64 \
+                ONLY_ACTIVE_ARCH=YES \
                 CODE_SIGNING_ALLOWED=NO \
                 -quiet build
               xcrun simctl install "$SIM_UDID" /tmp/bench_sim_build/Build/Products/Release-iphonesimulator/IOSCapabilityBench.app
@@ -169,7 +210,7 @@ jobs:
 
           xcrun simctl launch "$SIM_UDID" com.vproject.ioscapabilitybench || true
 
-          # 5. Start authenticated Bridge Server + Cloudflare Quick Tunnel
+          # Start authenticated Bridge Server + Cloudflare Quick Tunnel
           export SIM_UDID="$SIM_UDID"
           export SIM_DEVICE_NAME="$SIM_NAME"
           export SIM_IOS_VERSION="$SIM_IOS"
